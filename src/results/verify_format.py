@@ -1,5 +1,18 @@
 import sys
 
+"""
+Verify Ising Model file in the standard spin glass format.
+
+N = nodes 
+M = edges 
+u,v = node indecies
+J_uv = coupling weight
+
+N M
+u v J_uv
+
+"""
+
 
 def verify_ising_file(filepath):
     with open(filepath, "r") as f:
