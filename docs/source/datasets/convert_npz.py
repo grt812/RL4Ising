@@ -1,5 +1,5 @@
+import argparse
 import os
-import sys
 import numpy as np
 import scipy.sparse as sp
 
@@ -66,21 +66,31 @@ def convert_npz(npz_path, out_path, index_base=1):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 3 or len(sys.argv) > 4:
-        print(
-            "Usage: python convert_npz.py <input_file_or_dir> <output_file_or_dir> [index_base]"
-        )
-    else:
-        src = sys.argv[1]
-        dst = sys.argv[2]
-        base = int(sys.argv[3]) if len(sys.argv) == 4 else 1
+    parser = argparse.ArgumentParser()
+    parser.add_argument("input", help="Input .npz file or directory")
+    parser.add_argument("output", help="Output .txt file or directory")
+    parser.add_argument(
+        "-d",
+        "--dir",
+        action="store_true",
+        help="Convert all .npz files in the input directory",
+    )
+    parser.add_argument(
+        "--base", type=int, default=1, help="Node index base (default: 1)"
+    )
+    args = parser.parse_args()
 
-        if os.path.isdir(src):
-            os.makedirs(dst, exist_ok=True)
-            for fname in sorted(os.listdir(src)):
-                if fname.endswith(".npz"):
-                    in_file = os.path.join(src, fname)
-                    out_file = os.path.join(dst, os.path.splitext(fname)[0] + ".txt")
-                    convert_npz(in_file, out_file, base)
-        else:
-            convert_npz(src, dst, base)
+    if args.dir:
+        for root, _, files in os.walk(args.input):
+            npz_files = [f for f in sorted(files) if f.endswith(".npz")]
+            if not npz_files:
+                continue
+            rel = os.path.relpath(root, args.input)
+            out_dir = args.output if rel == "." else os.path.join(args.output, rel)
+            os.makedirs(out_dir, exist_ok=True)
+            for fname in npz_files:
+                in_file = os.path.join(root, fname)
+                out_file = os.path.join(out_dir, os.path.splitext(fname)[0] + ".txt")
+                convert_npz(in_file, out_file, args.base)
+    else:
+        convert_npz(args.input, args.output, args.base)
