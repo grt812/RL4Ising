@@ -1,80 +1,101 @@
-import networkx as nx
-import numpy as np
+import math
 import os
+import networkx as nx
 from docplex.mp.model import Model
-from utils import read_nxgraph
-from utils import float_to_binary
-from utils import base64_encode
-
-def save_to_file(model, file_path, time_limit, print_terminal=True):
-    
-    file_dir = f"results/cplex/{"/".join(file_path.split("/")[:-1])}"
-    file_name = file_path.split("/")[-1]
-
-    obj_val = model.objective_value
-    obj_bnd = model.solve_details.best_bound
-    duration = model.solve_details.time
-    mip_gap = model.solve_details.mip_relative_gap
-    best_solution = "".join([ float_to_binary(x.solution_value) for x in model.iter_binary_vars() ])
-    best_encoded = base64_encode(best_solution)
-
-    with open(f"{file_dir}/{file_name}", "w") as f:
-        f.write(f"Objective Value: {obj_val}\n")
-        f.write(f"Objective Bound: {obj_bnd}\n")
-        f.write(f"Duration: {duration}\n")
-        f.write(f"Time Limit: {time_limit}\n")
-        f.write(f"MIP Gap: {mip_gap}\n")
-        f.write(f"Best Solution Encoded: {best_encoded}\n")
-        f.write(f"Best Solution Raw: {best_solution}\n")
-
-    if print_terminal:
-        print(f"Objective Value: {obj_val}")
-        print(f"Objective Bound: {obj_bnd}")
-        print(f"Duration: {duration}")
-        print(f"Time Limit: {time_limit}")
-        print(f"MIP Gap: {mip_gap}")
-        print(f"Best Solution Encoded: {best_encoded}")
-        print(f"Best Solution Raw: {best_solution}\n")
+from .utils import float_to_binary
 
 
-def cplex_solve(graph, file_path, time_limit=3600):
+def extract_result(model, x, time_limit):
+    statuses = {
+        1: "optimal",
+        101: "optimal",
+        102: "optimal",
+        11: "time_limit",
+        25: "time_limit",
+        107: "time_limit",
+        108: "time_limit",
+        131: "time_limit",
+        132: "time_limit",
+        13: "interrupted",
+        113: "interrupted",
+        114: "interrupted",
+        3: "infeasible",
+        103: "infeasible",
+        2: "unbounded",
+        118: "unbounded",
+        4: "infeasible_or_unbounded",
+        119: "infeasible_or_unbounded",
+        None: "error",
+    }
 
+    details = model.solve_details
+    result = {
+        "status": statuses.get(details.status_code, "limit"),
+        "objective": None,
+        "bound": details.best_bound,
+        "duration": details.time,
+        "time_limit": time_limit,
+        "gap": None,
+        "bits": None,
+    }
+
+    if result["bound"] is not None and not math.isfinite(result["bound"]):
+        result["bound"] = None
+
+    solution = model.solution
+    if solution is not None:
+        result["objective"] = model.objective_value
+        result["gap"] = details.mip_relative_gap
+        result["bits"] = "".join([float_to_binary(v.solution_value) for v in x])
+        if result["gap"] is not None and not math.isfinite(result["gap"]):
+            result["gap"] = None
+
+    return result
+
+
+def solve(graph, time_limit=3600, log_path=None, verbose=False):
     nodes = len(list(graph.nodes))
     J = nx.to_numpy_array(graph)
-    
+
     model = Model("maxcut_qubo")
-    
-    x = model.binary_var_list(nodes)
-    objective = model.sum(
-        -J[i, j] * (2 * x[i] - 1) * (2 * x[j] - 1)
-        for i in range(nodes) for j in range(i + 1, nodes) if J[i, j] != 0.0
-    )
-    model.minimize(objective)
-    model.set_time_limit(time_limit)
-    model.parameters.mip.tolerances.mipgap=0.0
-    
-    file_dir = f"results/cplex/{"/".join(file_path.split("/")[:-1])}"
-    file_name = file_path.split("/")[-1]
-    if not os.path.exists(file_dir):
-        os.makedirs(file_dir)
-    model.solve(log_output=f"{file_dir}/{file_name.split(".")[0]}.log")
+    try:
+        x = model.binary_var_list(nodes)
+        objective = model.sum(
+            -J[i, j] * (2 * x[i] - 1) * (2 * x[j] - 1)
+            for i in range(nodes)
+            for j in range(i + 1, nodes)
+            if J[i, j] != 0.0
+        )
+        model.minimize(objective)
+        model.set_time_limit(time_limit)
+        model.parameters.mip.tolerances.mipgap = 0.0
 
-    save_to_file(model, file_path, time_limit)
+        log_output = str(log_path) if log_path is not None else verbose
+        try:
+            model.solve(log_output=log_output)
+        except Exception as exc:
+            msg = str(exc).lower()
+            if (
+                "1016" in msg
+                or "promotional" in msg
+                or "size limit" in msg
+                or "license" in msg
+            ):
+                return {
+                    "status": "license_error",
+                    "objective": None,
+                    "bound": None,
+                    "duration": None,
+                    "time_limit": time_limit,
+                    "gap": None,
+                    "bits": None,
+                }
+            raise
 
-def single_shot_instance(file_name, time_limit):
-    graph = read_nxgraph(file_name)
-    file_path = file_name[5:]
-    cplex_solve(graph, file_path, time_limit)
+        if verbose and log_path is not None and os.path.exists(log_path):
+            with open(log_path, "r") as f:
+                print(f.read(), end="")
 
-def multiple_shot_instance(file_names, time_limit):
-    for file_name in file_names:
-        single_shot_instance(file_name, time_limit)
-
-if __name__ == "__main__":
-    file_name = "../../data/DRL/2D/35/DRL_35_ID0.txt"
-    time_limit = 3600
-    single_shot_instance(file_name, time_limit)
-
-    # file_names = [ "data/vna/ER/40x40_uniform_seed1.txt", "data/vna/ER/40x40_uniform_seed15.txt", "data/vna/ER/40x40_uniform_seed25.txt" ]
-    # time_limit = 3600
-    # multiple_shot_instance(file_names, time_limit)
+        return extract_result(model, x, time_limit)
+    finally:
+        model.end()
